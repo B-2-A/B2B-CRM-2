@@ -29,7 +29,7 @@ describe('Company A / Company B isolation and RBAC (through the HTTP API)', () =
   it('B list does not contain A data', async () => {
     const r = await http(app).get('/v1/customers').set(bearer(B.accessToken));
     expect(r.status).toBe(200);
-    expect(r.body.find((x: { id: string }) => x.id === aCustomerId)).toBeUndefined();
+    expect(r.body.items.find((x: { id: string }) => x.id === aCustomerId)).toBeUndefined();
   });
 
   it('B cannot archive A customer', async () => {
@@ -87,13 +87,13 @@ describe('Company A / Company B isolation and RBAC (through the HTTP API)', () =
       const mine = await http(app).post('/v1/customers').set(bearer(rep.accessToken)).send({ name: 'Rep customer' });
       expect(mine.status).toBe(201);
       const list = await http(app).get('/v1/customers').set(bearer(rep.accessToken));
-      expect(list.body.map((x: { id: string }) => x.id)).toEqual([mine.body.id]);
+      expect(list.body.items.map((x: { id: string }) => x.id)).toEqual([mine.body.id]);
       expect((await http(app).get(`/v1/customers/${aCustomerId}`).set(bearer(rep.accessToken))).status).toBe(404);
     });
 
     it('manager sees all company customers', async () => {
       const list = await http(app).get('/v1/customers').set(bearer(manager.accessToken));
-      expect(list.body.some((x: { id: string }) => x.id === aCustomerId)).toBe(true);
+      expect(list.body.items.some((x: { id: string }) => x.id === aCustomerId)).toBe(true);
     });
 
     it('rep cannot manage members, read audit, or archive', async () => {

@@ -10,6 +10,10 @@ describe('PostgreSQL row-level security (as crm_app)', () => {
   let B: Company;
   let aCustomerId: string;
   let bMembershipId: string;
+  let aContactId: string;
+  let aActivityId: string;
+  let aTaskId: string;
+  let aMembershipId: string;
 
   async function asTenant<T>(tenantId: string | undefined, userId: string | undefined, fn: (c: PoolClient) => Promise<T>): Promise<T> {
     const c = await pool.connect();
@@ -36,6 +40,17 @@ describe('PostgreSQL row-level security (as crm_app)', () => {
     aCustomerId = c.body.id;
     const members = await http(app).get('/v1/members').set(bearer(B.accessToken));
     bMembershipId = members.body[0].id;
+    const aMembers = await http(app).get('/v1/members').set(bearer(A.accessToken));
+    aMembershipId = aMembers.body[0].id;
+
+    const ct = await http(app).post(`/v1/customers/${aCustomerId}/contacts`).set(bearer(A.accessToken)).send({ full_name: 'Secret A Contact' });
+    const act = await http(app).post(`/v1/customers/${aCustomerId}/activities`).set(bearer(A.accessToken)).send({ type: 'note', summary: 'Secret A note' });
+    const task = await http(app).post('/v1/tasks').set(bearer(A.accessToken)).send({ title: 'Secret A task', customer_id: aCustomerId });
+    const idem = await http(app).post('/v1/customers').set(bearer(A.accessToken)).set('Idempotency-Key', 'rls-probe-key-1').send({ name: 'Idem A customer' });
+    expect([ct.status, act.status, task.status, idem.status]).toEqual([201, 201, 201, 201]);
+    aContactId = ct.body.id;
+    aActivityId = act.body.id;
+    aTaskId = task.body.id;
   });
 
   afterAll(async () => {
@@ -92,6 +107,78 @@ describe('PostgreSQL row-level security (as crm_app)', () => {
       );
       expect(rows).toHaveLength(0);
     }
+  });
+
+  describe('CRM child tables (contacts, activities, tasks, tags, idempotency keys)', () => {
+    const rowsOf = () => [
+      ['contacts', () => aContactId],
+      ['activities', () => aActivityId],
+      ['tasks', () => aTaskId],
+    ] as const;
+
+    it('no tenant context returns zero rows; the owning tenant sees its row; another tenant does not', async () => {
+      for (const [table, id] of rowsOf()) {
+        const none = await asTenant(undefined, undefined, async (c) => (await c.query(`SELECT id FROM ${table}`)).rows);
+        const a = await asTenant(A.tenantId, A.userId, async (c) => (await c.query(`SELECT id FROM ${table} WHERE id = $1`, [id()])).rows);
+        const b = await asTenant(B.tenantId, B.userId, async (c) => (await c.query(`SELECT id FROM ${table} WHERE id = $1`, [id()])).rows);
+        expect([table, none.length, a.length, b.length]).toEqual([table, 0, 1, 0]);
+      }
+    });
+
+    it('another tenant cannot update rows (0 affected) and nobody can hard-delete', async () => {
+      const sets: Record<string, string> = { contacts: "full_name = 'hacked'", activities: "summary = 'hacked'", tasks: "title = 'hacked'" };
+      for (const [table, id] of rowsOf()) {
+        const n = await asTenant(B.tenantId, B.userId, async (c) => (await c.query(`UPDATE ${table} SET ${sets[table]} WHERE id = $1`, [id()])).rowCount);
+        expect([table, n]).toEqual([table, 0]);
+        await expect(asTenant(A.tenantId, A.userId, async (c) => c.query(`DELETE FROM ${table} WHERE id = $1`, [id()]))).rejects.toThrow();
+      }
+    });
+
+    it("another tenant cannot attach rows to this tenant's customer (RLS check and composite foreign key)", async () => {
+      // Each statement is built for a given tenant_id value; every $n is used exactly once (an unused
+      // parameter would make PostgreSQL reject the statement for the wrong reason).
+      const stmts: Array<(tenantId: string) => [string, unknown[]]> = [
+        (t) => ['INSERT INTO contacts (tenant_id, customer_id, full_name, created_by) VALUES ($1, $2, $3, $4)', [t, aCustomerId, 'x', B.userId]],
+        (t) => [
+          "INSERT INTO activities (tenant_id, customer_id, type, summary, owner_membership_id, created_by) VALUES ($1, $2, 'note', 'x', $3, $4)",
+          [t, aCustomerId, bMembershipId, B.userId],
+        ],
+        (t) => ['INSERT INTO tasks (tenant_id, customer_id, assigned_membership_id, title, created_by) VALUES ($1, $2, $3, $4, $5)', [t, aCustomerId, bMembershipId, 'x', B.userId]],
+        (t) => ['INSERT INTO customer_tags (tenant_id, customer_id, tag) VALUES ($1, $2, $3)', [t, aCustomerId, 'x']],
+      ];
+      for (const build of stmts) {
+        // Claiming tenant A while acting as B: blocked by the row-level-security policy.
+        const [sqlA, paramsA] = build(A.tenantId);
+        await expect(asTenant(B.tenantId, B.userId, async (c) => c.query(sqlA, paramsA))).rejects.toThrow(/row-level security|violates/i);
+        // Honest tenant B pointing at A's customer: blocked by the composite foreign key.
+        const [sqlB, paramsB] = build(B.tenantId);
+        await expect(asTenant(B.tenantId, B.userId, async (c) => c.query(sqlB, paramsB))).rejects.toThrow(/foreign key/i);
+      }
+    });
+
+    it("a task cannot be assigned to, and an activity cannot be owned by, another tenant's membership", async () => {
+      await expect(
+        asTenant(A.tenantId, A.userId, async (c) =>
+          c.query('INSERT INTO tasks (tenant_id, assigned_membership_id, title, created_by) VALUES ($1, $2, $3, $4)', [A.tenantId, bMembershipId, 'x', A.userId]),
+        ),
+      ).rejects.toThrow();
+      await expect(
+        asTenant(A.tenantId, A.userId, async (c) =>
+          c.query("INSERT INTO activities (tenant_id, customer_id, type, summary, owner_membership_id, created_by) VALUES ($1, $2, 'note', 'x', $3, $4)", [A.tenantId, aCustomerId, bMembershipId, A.userId]),
+        ),
+      ).rejects.toThrow();
+      // Sanity: the same statements with A's own membership are accepted.
+      const ok = await asTenant(A.tenantId, A.userId, async (c) =>
+        (await c.query('INSERT INTO tasks (tenant_id, assigned_membership_id, title, created_by) VALUES ($1, $2, $3, $4)', [A.tenantId, aMembershipId, 'x', A.userId])).rowCount,
+      );
+      expect(ok).toBe(1);
+    });
+
+    it('idempotency keys of one tenant are invisible to another', async () => {
+      const a = await asTenant(A.tenantId, A.userId, async (c) => (await c.query("SELECT 1 FROM idempotency_keys WHERE key = 'rls-probe-key-1'")).rows);
+      const b = await asTenant(B.tenantId, B.userId, async (c) => (await c.query("SELECT 1 FROM idempotency_keys WHERE key = 'rls-probe-key-1'")).rows);
+      expect([a.length, b.length]).toEqual([1, 0]);
+    });
   });
 
   it('the audit log cannot be updated, deleted or truncated', async () => {

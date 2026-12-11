@@ -2,11 +2,11 @@
 
 Multi-tenant SaaS CRM with AI-assisted discovery of new prospects for field sales teams.
 
-**Status: Phase 1 (foundation) awaiting owner approval.** The API test suites passed locally (owner-reported); CI has not run yet. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status.
+**Status: Phase 1 (foundation) approved and pushed; Phase 2 (CRM core) code complete and awaiting owner review, not yet committed.** The full local API suite (6 suites, 103 tests) passed on 2026-12-12; CI has not yet run on the Phase 2 code. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status.
 
 ## What exists today
 
-- `apps/api`: NestJS 11 API with authentication (Argon2id, JWT, refresh rotation, lockout, TOTP MFA), role-based access control, member management, an audit log, and a minimal customers module.
+- `apps/api`: NestJS 11 API with authentication (Argon2id, JWT, refresh rotation, lockout, TOTP MFA), role-based access control, member management, an audit log, and the CRM core: customers (full fields, tags, location, duplicate detection, optimistic locking), contacts, activities, follow-up tasks, search, and CSV/XLSX import and export (see [ADR 0004](docs/adr/0004-crm-core-import-export-security.md)).
 - `db/`: plain SQL migrations and a small migration runner. Tenant isolation is enforced in PostgreSQL with row-level security.
 - `docs/adr/`: architecture decisions. `docs/status-register.md`: feature status.
 - `.github/workflows/ci.yml`: CI (typecheck, migrate, test).
@@ -53,6 +53,12 @@ pnpm --filter "@crm/api" test
 ```powershell
 pnpm --filter "@crm/api" start:dev
 ```
+
+## Import and export
+
+- Template: `GET /v1/customers/import/template?format=csv|xlsx`.
+- Import: send the file as the **raw request body** to `POST /v1/customers/import/preview?filename=customers.csv` (`.csv` or `.xlsx`, max 5 MB, 5,000 rows), review the result, then `POST /v1/customers/import/{job_id}/commit`.
+- Export: `GET /v1/customers/export?format=csv|xlsx` (admin and manager only; reps have no import/export). Cells that could be read as spreadsheet formulas are prefixed with `'`.
 
 ## Security model in brief
 

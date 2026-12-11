@@ -21,8 +21,20 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
 
+    // Request-body parser failures (body-parser errors carry a `type`), e.g. an upload over the size limit.
+    const bodyErr = (exception as { type?: string })?.type;
+    if (bodyErr === 'entity.too.large') {
+      res.status(413).json({ statusCode: 413, message: 'Request body is too large' });
+      return;
+    }
+    if (bodyErr === 'entity.parse.failed' || bodyErr === 'encoding.unsupported' || bodyErr === 'request.aborted') {
+      res.status(400).json({ statusCode: 400, message: 'Malformed request body' });
+      return;
+    }
+
     const code = (exception as PgError)?.code;
     const mapped: Record<string, [number, string]> = {
+      '23514': [400, 'A value violates a data rule'],
       '23505': [409, 'Resource already exists'],
       '23503': [400, 'Referenced resource does not exist'],
       '22P02': [400, 'Malformed identifier'],

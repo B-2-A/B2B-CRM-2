@@ -1,44 +1,55 @@
 # Feature status register
 
-Last updated: 2026-12-11 (Phase 1, not yet approved as complete).
+Last updated: 2026-12-12 (Phase 2 code complete, awaiting owner review; nothing committed).
 
 Status values: **Not Started**, **In Progress**, **Completed** (code written), **Tested** (automated tests exist AND have been run and passed), **Blocked**.
 
-> **Test status:** the project owner reported that the full API test run (`pnpm --filter "@crm/api" test`: RLS, Company A/B isolation, auth) finished with **all tests passing**. The assistant did not see the output, so per-test counts are not recorded here and the claim is owner-reported. The CI workflow has not run. Nothing is production-ready: no security review, no pen-test, no load test.
+> **Test status (2026-12-12):** the full API suite was run by the assistant in the local environment: **6 suites, 103 tests, all passing** (`auth`, `rls`, `isolation`, `crm`, `search`, `import-export`), and `tsc --noEmit` is clean. The GitHub Actions run for Phase 1 was green (owner-reported); **CI has not yet run on the Phase 2 code** because nothing is committed or pushed. Nothing is production-ready: no security review, no pen-test, no load test.
 
-## Phase 1: foundation
+## Phase 1: foundation (approved)
 
 | Feature | Status | Evidence / notes |
 |---|---|---|
-| Monorepo (pnpm workspace), docker-compose (PostGIS 17 + Redis 7) | Completed | Containers were brought up and reported healthy earlier in this phase. |
-| SQL migration 0001 (tables, RLS, roles, audit triggers) | Completed | Applied without error to `crm_dev` and `crm_test`. RLS behaviour not yet verified by tests. |
-| Row-level security on tenant tables | In Progress | Policies written and applied; `rls.spec.ts` written, not run. |
-| Argon2id password hashing | Completed | Code written. Hash-format test in `auth.spec.ts`, not run. |
-| JWT access tokens + server-side session/permission re-check | Completed | Not yet tested. |
-| Refresh-token rotation with reuse detection | Completed | Test written, not run. |
-| Login lockout (5 failures, 15 minutes) and rate limiting | Completed | Tests written, not run. |
-| TOTP MFA (setup, enable, login step) | Completed | Test written, not run. Known gap: no replay protection of a used code within its window. |
-| RBAC (admin / manager / rep) with server-side enforcement | Completed | Tests written, not run. |
-| Member management (create, disable, revoke sessions, no privilege escalation) | Completed | Tests written, not run. |
-| Audit log (append-only, hash-chained) + verify endpoint | Completed | Immutability and chain tests written, not run. |
-| Customers (minimal, used as the isolation canary) | Completed | Reps see own customers only; cross-tenant access returns 404. Not yet tested. |
-| Company A/B isolation suite (SQL and HTTP) | In Progress | `rls.spec.ts`, `isolation.spec.ts` written, not run. |
-| CI lint: every table with `tenant_id` has RLS enabled, forced, and a policy | In Progress | Implemented as a test in `rls.spec.ts`, not run. |
-| GitHub Actions CI workflow | Completed (unrun) | `.github/workflows/ci.yml`. Has never executed: the repository has no commits and no GitHub remote. |
-| Typecheck (`tsc --noEmit`) | Tested | Ran clean on 2026-12-11 with the pinned dependency set. |
-| ADRs 0001 to 0003 | Completed | `docs/adr/`. |
+| Monorepo (pnpm workspace), docker-compose (PostGIS 17 + Redis 7) | Completed | Containers healthy. |
+| SQL migrations 0001 (foundation) and 0002 (CRM core) | Tested | Both applied to `crm_test` and `crm_dev`; `crm_test` is used by the suite. |
+| Row-level security on tenant tables | Tested | `rls.spec.ts`: no-context returns zero rows, A cannot read/update/forge B, composite foreign keys, lint of every `tenant_id` table. |
+| Argon2id, JWT + live permission re-check, refresh rotation, lockout, rate limiting, TOTP MFA | Tested | `auth.spec.ts` passing. Known gap: no TOTP replay protection within its window. |
+| RBAC (admin / manager / rep), member management | Tested | `isolation.spec.ts` passing. |
+| Audit log (append-only, hash-chained) + verify endpoint | Tested | Chain verified after CRM and import/export actions. |
+| Company A/B isolation suite (SQL and HTTP) | Tested | `rls.spec.ts`, `isolation.spec.ts`, plus child-table and import-job isolation. |
+| GitHub Actions CI | Tested (owner-reported) for Phase 1 | Not yet run on Phase 2. |
+| ADRs 0001 to 0004 | Completed | `docs/adr/`. |
 
-## Known gaps in Phase 1 (deliberately deferred)
+## Phase 2: CRM core
+
+| Feature | Status | Evidence / notes |
+|---|---|---|
+| Customers: full fields, tags, location, PATCH with version, archive/restore, assign owner | Tested | `crm.spec.ts`. List response changed to `{items, next_cursor}`. |
+| Keyset pagination and filters | Tested | `crm.spec.ts` (no skips or repeats across pages). |
+| Duplicate detection (phone, e-mail, website, name similarity) | Tested | `crm.spec.ts`. Thresholds are heuristic and untuned on real data. |
+| Idempotency keys on customer create | Tested | `crm.spec.ts`. Only customer create is covered; other create endpoints are not yet idempotent. |
+| Contacts (single primary), activities, tasks, record-level visibility | Tested | `crm.spec.ts`, `rls.spec.ts`. |
+| Search (customers + contacts, Arabic and Latin, phone/e-mail exact, typo tolerant) | Tested | `search.spec.ts`. Trigram index use at scale is **not** verified (catalog check only). |
+| CSV import (preview, commit, all-or-nothing, expiry) | Tested | `import-export.spec.ts`. |
+| XLSX import and export | Tested | Round trip incl. Arabic. Only the first sheet, text-style cells. Real-world Excel files with unusual features not tested. |
+| Upload hardening: size, rows, columns, cell length, type/content checks, zip-bomb guard | Tested | Honest and lying zip bombs, corrupt workbook, wrong magic bytes, 5 MB cap. No antivirus scanning. |
+| Export: permission, visibility scope, formula-injection neutralisation, audit | Tested | `import-export.spec.ts`. |
+| Dependency vulnerability scan | Tested | `pnpm audit --prod` reports no known vulnerabilities (2026-12-12). Two moderate `minimatch` findings under `write-excel-file` > `archiver-node` were fixed with scoped pnpm overrides (`archiver-node>minimatch` and `readdir-glob>minimatch` = 11.0.12, root `package.json`). That code path is not loaded at runtime (fflate-based build). Re-run on every dependency change; a scan is a point-in-time result, not a guarantee. |
+| Multipart upload support | Not Started | Uploads are raw bodies by design (ADR 0004). |
+| Contacts import, custom fields, merge duplicates, bulk edit | Not Started | Out of Phase 2 scope. |
+
+## Known gaps (deliberately deferred)
 
 | Item | Status | Reason |
 |---|---|---|
 | Password reset, email verification | Not Started | No mail provider chosen yet. |
 | Multi-company login selection | In Progress | Code path exists but is unreachable: re-registering an existing email returns 409. |
-| Platform super-admin / break-glass access | Not Started | Planned for a later phase; needs a separate role. |
+| Platform super-admin / break-glass access | Not Started | Needs a separate role. |
 | Audit export to write-once storage | Not Started | Needs cloud infrastructure. |
-| Production configuration, secrets management, infrastructure as code | Not Started | Planned for later phases. |
-| Node version: local 26.15 vs CI 24 | Blocked on verification | Nest 11 not explicitly verified on Node 26; see ADR 0003. |
+| Production configuration, secrets management, infrastructure as code | Not Started | Later phases. |
+| Node version: local 26.15 vs CI 24 | Blocked on verification | See ADR 0003. |
+| Load and performance testing | Not Started | Phase 8. |
 
 ## Later phases
 
-Phases 2 to 9 (CRM core, Flutter app, discovery engine, planner, AI assistant, web admin and billing, security review, handover): **Not Started**. Phase 2 will not begin without the owner's approval.
+Phases 3 to 9 (Flutter app, discovery engine, planner, AI assistant, web admin and billing, security review, handover): **Not Started**. Phase 3 will not begin without the owner's approval.

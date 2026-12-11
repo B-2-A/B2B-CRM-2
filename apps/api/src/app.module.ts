@@ -7,7 +7,13 @@ import { AuthGuard } from './auth/auth.guard';
 import { AuthModule } from './auth/auth.module';
 import { PermissionsGuard } from './auth/permissions.guard';
 import { getConfig } from './config/env';
+import { ActivitiesModule } from './activities/activities.module';
+import { CommonModule } from './common/idempotency';
+import { ContactsModule } from './contacts/contacts.module';
 import { CustomersModule } from './customers/customers.module';
+import { ImportExportModule } from './import-export/import-export.module';
+import { SearchModule } from './search/search.module';
+import { TasksModule } from './tasks/tasks.module';
 import { DbModule } from './db/db.module';
 import { HealthController } from './health.controller';
 import { MembersModule } from './members/members.module';
@@ -23,8 +29,16 @@ import { MembersModule } from './members/members.module';
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     DbModule,
+    CommonModule,
     AuthModule,
+    // Must come before CustomersModule: its fixed routes (customers/export, customers/import/...) have to be
+    // registered before CustomersController's `customers/:id`.
+    ImportExportModule,
     CustomersModule,
+    ContactsModule,
+    ActivitiesModule,
+    TasksModule,
+    SearchModule,
     MembersModule,
     AuditModule,
   ],
