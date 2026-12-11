@@ -1,0 +1,22 @@
+{
+  "name": "field-sales-crm",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-tenant AI field-sales CRM (Phase 1: foundation)",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:migrate": "node db/migrate.mjs",
+    "db:migrate:test": "node db/migrate.mjs --database crm_test --create",
+    "test": "pnpm --filter @crm/api test",
+    "build": "pnpm --filter @crm/api build",
+    "dev": "pnpm --filter @crm/api start:dev"
+  },
+  "devDependencies": {
+    "pg": "8.23.1"
+  }
+}
