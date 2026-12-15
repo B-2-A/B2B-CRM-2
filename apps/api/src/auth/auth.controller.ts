@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { authRateLimit } from '../config/env';
-import { LoginDto, MfaEnableDto, MfaLoginDto, RefreshDto, RegisterDto } from './auth.dto';
+import { ChangePasswordDto, LoginDto, MfaEnableDto, MfaLoginDto, RefreshDto, RegisterDto } from './auth.dto';
 import { AuthService } from './auth.service';
 import type { AuthContext } from './auth.types';
 import { Auth, ClientIp, Public } from './decorators';
@@ -42,6 +42,12 @@ export class AuthController {
   @ApiBearerAuth() @Get('me')
   me(@Auth() auth: AuthContext) {
     return { userId: auth.userId, tenantId: auth.tenantId, role: auth.roleKey, permissions: auth.permissions };
+  }
+
+  /** Change the caller's own password. Revokes every OTHER session of this user in this company. */
+  @ApiBearerAuth() @Throttle(strict) @HttpCode(204) @Post('change-password')
+  async changePassword(@Auth() auth: AuthContext, @Body() dto: ChangePasswordDto, @ClientIp() ip?: string) {
+    await this.auth.changePassword(auth, dto, ip);
   }
 
   @ApiBearerAuth() @Throttle(strict) @Post('mfa/setup')

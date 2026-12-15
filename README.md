@@ -2,7 +2,7 @@
 
 Multi-tenant SaaS CRM with AI-assisted discovery of new prospects for field sales teams.
 
-**Status: Phases 1 and 2 are approved, pushed and CI-green. Phase 3 (Flutter field-sales app, Android) is code complete through milestone M7 and awaiting owner review; it is not yet committed.** API suite: 6 suites, 109 tests; mobile suite: 256 tests; both passed locally on 2026-12-15. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status and [docs/mobile-test-report.md](docs/mobile-test-report.md) for the mobile test report.
+**Status: Phases 1 and 2 are approved. Phase 3 (Flutter field-sales app, Android) is committed, pushed and CI-green (API and mobile jobs), awaiting owner approval as a whole.** API suite: 6 suites, 109 tests; mobile suite: 256 tests. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status and [docs/mobile-test-report.md](docs/mobile-test-report.md) for the mobile test report.
 
 ## What exists today
 

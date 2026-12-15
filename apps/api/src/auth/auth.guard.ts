@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { getConfig } from '../config/env';
@@ -63,7 +63,10 @@ export class AuthGuard implements CanActivate {
         );
         return r.rows[0] as { role_key: string; perms: string[]; session_live: boolean } | undefined;
       })
-      .catch(() => undefined);
+      .catch(() => {
+        // A database outage is NOT a bad token: answering 401 would make clients sign the user out.
+        throw new ServiceUnavailableException('Service temporarily unavailable');
+      });
 
     if (!row || !row.session_live) throw new UnauthorizedException('Invalid or expired token');
 

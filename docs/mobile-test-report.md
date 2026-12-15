@@ -56,5 +56,5 @@ Not debuggable; `allowBackup=false`; backup and device-transfer rules exclude ev
 - **Conflict handling replaces the user's edit** with the server copy (a contact edit after a 409). The user is told, but must re-apply the change.
 - **Edits are online-only;** only new contacts, activities and tasks queue. New customers cannot be created in the app at all yet.
 - **Idempotency keys are never purged on the server** (audit item, still open).
-- **No CI for the mobile app,** and the Phase 3 code is not yet committed. Nothing has been pushed.
+- **CI:** a mobile job (analyze + test) was added after this report and passed in GitHub Actions (CI #4, `c9dc680`). The live API test is not part of CI.
 - **Test coverage percentage is not measured.**

@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { getConfig } from '../config/env';
 
@@ -17,10 +17,26 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 @Injectable()
 export class DbService implements OnModuleDestroy {
   private readonly pool: Pool;
+  private readonly log = new Logger(DbService.name);
 
   constructor() {
     const c = getConfig().pg;
-    this.pool = new Pool({ host: c.host, port: c.port, database: c.database, user: c.user, password: c.password, max: 10 });
+    this.pool = new Pool({
+      host: c.host,
+      port: c.port,
+      database: c.database,
+      user: c.user,
+      password: c.password,
+      max: 10,
+      // Fail fast instead of hanging: a stuck query or an exhausted pool must not hold requests forever.
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      statement_timeout: 60_000,
+      idle_in_transaction_session_timeout: 60_000,
+    });
+    // An error on an IDLE pooled client (for example the database restarted) is emitted on the pool. Without a
+    // listener Node treats it as an uncaught exception and the process dies. The client is discarded by pg.
+    this.pool.on('error', (e) => this.log.error(`idle database client error: ${e.message}`));
   }
 
   async tx<T>(ctx: TxCtx, fn: (client: PoolClient) => Promise<T>): Promise<T> {

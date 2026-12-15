@@ -43,4 +43,4 @@ Field reps need a phone app for the daily loop: sign in, find a customer, log a 
 - Idempotency keys on the server are never purged (retention job needed).
 - The release APK is signed with the debug key; a real keystore is a go-live task and must never be committed.
 - No Dart dependency advisory scanner exists in this toolchain; Dart packages are not scanned.
-- No Flutter CI job yet. iOS is not built. No legal or regulatory compliance is claimed.
+- The Flutter CI job (analyze + test) was added in `c9dc680`; it does not run the live API test or build the APK. iOS is not built. No legal or regulatory compliance is claimed.

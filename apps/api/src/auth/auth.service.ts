@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { hash, verify } from '@node-rs/argon2';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +9,7 @@ import { decryptField, encryptField, randomSecret, safeEqualHex, sha256Hex } fro
 import { getConfig } from '../config/env';
 import { DbService } from '../db/db.service';
 import type { AuthContext, TokenPair } from './auth.types';
-import type { LoginDto, MfaLoginDto, RefreshDto, RegisterDto } from './auth.dto';
+import type { ChangePasswordDto, LoginDto, MfaLoginDto, RefreshDto, RegisterDto } from './auth.dto';
 import { DEFAULT_ROLES } from './permissions';
 
 /** OWASP-recommended Argon2id parameters (19 MiB, t=2, p=1). Algorithm defaults to Argon2id. */
@@ -261,6 +261,33 @@ export class AuthService {
     await this.db.tx({ tenantId: auth.tenantId, userId: auth.userId }, async (c) => {
       await c.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [auth.sessionId]);
       await this.audit.record(c, { tenantId: auth.tenantId, actorUserId: auth.userId, action: 'auth.logout', ip });
+    });
+  }
+
+  /**
+   * Self-service password change. Needs the current password (a stolen access token alone is not enough),
+   * refuses an unchanged password, and revokes all other sessions of the user in this company so a thief
+   * holding an old refresh token is cut off. The current session stays signed in.
+   * Limit: row-level security scopes revocation to the current company; sessions in other companies the
+   * same person belongs to are not revoked.
+   */
+  async changePassword(auth: AuthContext, dto: ChangePasswordDto, ip?: string): Promise<void> {
+    const user = (await this.db.tx({ tenantId: auth.tenantId, userId: auth.userId }, (c) =>
+      c.query<UserRow>('SELECT * FROM users WHERE id = $1', [auth.userId]))).rows[0];
+    const ok = user ? await verify(user.password_hash, dto.currentPassword).catch(() => false) : false;
+    if (!ok) throw new UnauthorizedException('Current password is incorrect');
+    if (dto.currentPassword === dto.newPassword) throw new BadRequestException('The new password must be different');
+    const newHash = await hash(dto.newPassword, ARGON2_OPTIONS);
+    await this.db.tx({ tenantId: auth.tenantId, userId: auth.userId }, async (c) => {
+      await c.query('UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1', [auth.userId, newHash]);
+      const revoked = await c.query(
+        'UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND family_id <> $2 AND revoked_at IS NULL',
+        [auth.userId, auth.sessionId],
+      );
+      await this.audit.record(c, {
+        tenantId: auth.tenantId, actorUserId: auth.userId, action: 'auth.password_changed', ip,
+        metadata: { sessions_revoked: revoked.rowCount ?? 0 },
+      });
     });
   }
 
