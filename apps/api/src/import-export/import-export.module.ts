@@ -16,6 +16,7 @@ import type { AuthContext } from '../auth/auth.types';
 import { Auth, ClientIp, RequirePermissions } from '../auth/decorators';
 import { readsAllCustomers, txCtx } from '../common/access';
 import { neutralizeCell, restoreCell, toCsv } from '../common/csv-safe';
+import { BusyException, ConcurrencyLimiter } from '../common/concurrency';
 import { normName, normPhone } from '../common/normalize';
 import { assertSafeZip } from '../common/zip-guard';
 import { CreateCustomerDto, findCustomerDuplicates, insertCustomerRow } from '../customers/customers.module';
@@ -148,8 +149,14 @@ async function buildFile(rows: unknown[][], format: 'csv' | 'xlsx'): Promise<{ b
   return { body, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 }
 
+/** Upper bound for one import transaction (PostgreSQL 17+); statement_timeout only limits single statements. */
+const TX_TIMEOUT_SQL = "SET LOCAL transaction_timeout = '180s'";
+
 @Injectable()
 export class ImportExportService {
+  /** At most 2 previews/commits at once per process; each holds a database connection for its whole run. */
+  private readonly heavy = new ConcurrencyLimiter(2);
+
   constructor(private readonly db: DbService, private readonly audit: AuditService) {}
 
   template(format: 'csv' | 'xlsx') { return buildFile([[...COLUMNS], SAMPLE_ROW], format); }
@@ -158,12 +165,15 @@ export class ImportExportService {
     if (!Buffer.isBuffer(body) || body.length === 0) {
       throw new BadRequestException('Send the file as the raw request body (Content-Type: application/octet-stream, text/csv or the .xlsx type)');
     }
+    // The spreadsheet parse is CPU and memory heavy, so it runs inside the same cap as the database work.
+    return this.heavy.run(async () => {
     const grid = await readGrid(body, filename);
     const { index, ignored } = mapHeaders(grid[0]);
     const dataRows = grid.slice(1).map((cells, i) => ({ row: i + 2, cells })).filter((r) => r.cells.some((c) => c !== ''));
     if (dataRows.length === 0) throw new BadRequestException('The file has a header but no data rows');
 
     return this.db.tx(txCtx(a), async (c) => {
+      await c.query(TX_TIMEOUT_SQL);
       // Drop staged data of expired previews (they hold personal data).
       await c.query("UPDATE import_jobs SET staged_rows = NULL, status = 'expired' WHERE expires_at < now() AND staged_rows IS NOT NULL");
 
@@ -213,6 +223,7 @@ export class ImportExportService {
         errors, duplicates, ignored_columns: ignored,
       };
     });
+    });
   }
 
   getJob(a: AuthContext, jobId: string) {
@@ -229,7 +240,8 @@ export class ImportExportService {
 
   async commit(a: AuthContext, jobId: string, includeDuplicates: boolean, ip?: string) {
     try {
-      const result = await this.db.tx(txCtx(a), async (c) => {
+      const result = await this.heavy.run(() => this.db.tx(txCtx(a), async (c) => {
+        await c.query(TX_TIMEOUT_SQL);
         const r = await c.query(
           `SELECT status, staged_rows, (expires_at < now()) AS expired FROM import_jobs WHERE id = $1 AND created_by = $2 FOR UPDATE`,
           [jobId, a.userId],
@@ -256,12 +268,13 @@ export class ImportExportService {
           metadata: { imported, skipped_duplicates: skipped, included_duplicates: includeDuplicates },
         });
         return { expired: false as const, imported, skipped_duplicates: skipped };
-      });
+      }));
       if (result.expired) throw new GoneException('This import preview has expired; upload the file again');
       return { job_id: jobId, imported: result.imported, skipped_duplicates: result.skipped_duplicates };
     } catch (e) {
       // All-or-nothing: the transaction above rolled back. Record that this job failed and drop its staged data.
-      if (!(e instanceof BadRequestException || e instanceof NotFoundException || e instanceof GoneException)) {
+      // Expected rejections (bad request, not found, gone, busy/429) leave the job as it was.
+      if (!(e instanceof BadRequestException || e instanceof NotFoundException || e instanceof GoneException || e instanceof BusyException)) {
         await this.db.tx(txCtx(a), (c) =>
           c.query("UPDATE import_jobs SET status = 'failed', staged_rows = NULL WHERE id = $1 AND status = 'previewed'", [jobId]),
         ).catch(() => undefined);

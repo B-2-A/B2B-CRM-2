@@ -4,7 +4,7 @@ Last updated: 2026-12-15 (Phase 3 committed, pushed and CI-green; awaiting owner
 
 Status values: **Not Started**, **In Progress**, **Completed** (code written), **Tested** (automated tests exist AND have been run and passed), **Blocked**.
 
-> **Test status (2026-12-15):** API suite **7 suites, 116 tests, all passing** and `tsc --noEmit` clean; mobile `flutter analyze` clean and **256 tests passing**; a live test of the app's HTTP stack against the real API passed (4 tests). GitHub Actions is green on all four runs, including CI #4 (`c9dc680`) with both the API job and the new Mobile analyze and tests job (owner-confirmed from the Actions page). Nothing is production-ready: no security review, no pen-test, no load test, no real-device test.
+> **Test status (2026-12-15):** API suite **8 suites, 150 tests, all passing** and `tsc --noEmit` clean; mobile `flutter analyze` clean and **256 tests passing**; a live test of the app's HTTP stack against the real API passed (4 tests). GitHub Actions is green on all four runs, including CI #4 (`c9dc680`) with both the API job and the new Mobile analyze and tests job (owner-confirmed from the Actions page). Nothing is production-ready: no security review, no pen-test, no load test, no real-device test.
 
 ## Phase 1: foundation (approved)
 
@@ -55,7 +55,7 @@ Status values: **Not Started**, **In Progress**, **Completed** (code written), *
 | Real-device, slow-network and low-memory testing | Not Started | Emulator only. |
 | Offline edits, offline customer create, encryption at rest, certificate pinning, iOS | Not Started | Deliberately out of scope; see ADR 0005. |
 
-## Post-audit hardening (API, uncommitted)
+## Post-audit hardening (API)
 
 | Feature | Status | Evidence / notes |
 |---|---|---|
@@ -64,6 +64,11 @@ Status values: **Not Started**, **In Progress**, **Completed** (code written), *
 | Database pool: error listener, connection/statement/idle-in-transaction timeouts - audit S4 (first part) | Tested (listener, outage path) | Timeout values (5 s connect, 60 s statement) are untuned. |
 | Database failure during authentication answers 503, not 401 - audit S12 | Tested | Mobile clients only sign out on 401, so an outage no longer looks like a sign-out. |
 | Self-service password change (`POST /v1/auth/change-password`, needs current password, revokes other sessions in that company, audited) - part of audit S1 | Tested | Not built: password **reset** (needs a mail provider), email verification, a mobile or web screen for it. Sessions in other companies are not revoked (row-level security scope). |
+| Failed logins and lockouts in the audit log (`auth.login_failed`, `auth.account_locked`) - audit S5 (part) | Tested (uncommitted, not yet in CI) | The counter update is atomic and only matches while the account is not locked, so parallel attempts cannot add rows: at most 5 failure rows and 1 lockout row per lock period (an independent review found 20 and 16 under 20 parallel requests before this was fixed; a 25-parallel test now proves 5 and 1). The count restarts after a lock expires. Rows go into every company the user belongs to (tested with a two-company user and a third company that sees nothing). A failure to update the counter fails the login visibly (500); a failure to write audit rows is logged and never changes the answer, but can leave some companies written and others not. Unknown e-mails are not audited. Still not audited: customer change before/after values. |
+| Import concurrency cap (2 previews/commits at once per process, spreadsheet parse included, others get 429 with `Retry-After: 30`) and a 180 s per-import transaction timeout (PostgreSQL 17+) - audit S4 (second part) | Tested (uncommitted, not yet in CI) | Slots are released on success and on error. A client disconnect does not cancel the job. The cap is per process, not per cluster (a shared limiter is needed when the API is scaled out). **The per-row duplicate query (N+1) is unchanged** and its cost at scale was not measured; the website predicate has no index. |
+| Connection-level database failures (transaction_timeout, idle-in-transaction timeout, terminated backend) no longer crash the API process; the broken connection is discarded and replaced; 25P04 answers 504, a terminated/restarting database answers 503 + `Retry-After: 5` | Tested (uncommitted, not yet in CI) | A review found that these failures raised an unhandled `error` event that would end the process (also affecting the idle-in-transaction timeout added earlier). Fixed in `DbService.tx`; 21 real-PostgreSQL tests identify the physical connection (backend pid, client object, release calls) before and after. A full database server restart was not tested (`pg_terminate_backend` used instead). A dead idle connection that fails at `BEGIN` still fails that one request (no automatic retry). |
+| Known-email versus unknown-email login timing (about 9 ms apart on localhost, small sample, not compared with the pre-change code) | Not Started | Widens the account-existence oracle described under S3; fix together with S3. |
+| E-mail enumeration (registration and member-create answer differently for an existing e-mail) - audit S3 | Not Started | Cannot be fixed properly without e-mail verification (no mail provider). Mitigation today: registration is throttled per IP. |
 
 ## Known gaps (deliberately deferred)
 

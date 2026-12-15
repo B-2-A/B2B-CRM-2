@@ -112,7 +112,7 @@ export class AuthService {
     }
     const ok = await verify(user.password_hash, dto.password).catch(() => false);
     if (!ok) {
-      await this.registerFailure(user.id);
+      await this.registerFailure(user.id, 'bad_password', ip);
       throw invalid();
     }
 
@@ -164,7 +164,7 @@ export class AuthService {
 
     const secret = decryptField(user.totp_secret_enc, this.cfg.fieldKey);
     if (!authenticator.verify({ token: dto.code, secret })) {
-      await this.registerFailure(user.id);
+      await this.registerFailure(user.id, 'bad_mfa_code', ip);
       throw invalid();
     }
     return this.finishLogin({ userId: user.id, tenantId: claims.tid, membershipId: claims.mid, ip }, true);
@@ -183,17 +183,72 @@ export class AuthService {
     });
   }
 
-  private async registerFailure(userId: string): Promise<void> {
-    await this.db.tx({ userId }, (c) =>
-      c.query(
-        `UPDATE users
-            SET failed_login_count = failed_login_count + 1,
-                locked_until = CASE WHEN failed_login_count + 1 >= $2 THEN now() + interval '15 minutes' ELSE locked_until END,
+  /**
+   * Counts a failed credential check, locks the account at the threshold, and writes audit rows
+   * (auth.login_failed, and auth.account_locked when this very failure starts the lock) into every company the
+   * user belongs to, so each company's admins can see attacks on their members.
+   *
+   * Atomic: the UPDATE only matches while the account is NOT locked, and it row-locks the user, so parallel
+   * requests are serialised. The request that reaches the threshold sets the lock; every request after it
+   * (including ones that were already in flight) matches no row and writes nothing. So at most
+   * MAX_FAILED_LOGINS failure rows and exactly one lockout row exist per lock period. When a lock has expired
+   * the counter restarts at 1 (it used to keep counting, so one wrong password re-locked the account).
+   *
+   * Error handling: a failure to update the counter propagates (the login fails with an error, as before; the
+   * lockout control must not fail silently). Writing the audit rows is best effort: it is logged, never
+   * changes the login answer, and is per company (an error in one company can leave earlier companies written
+   * and later ones not). Unknown e-mails have no company and are not audited.
+   */
+  private async registerFailure(userId: string, reason: 'bad_password' | 'bad_mfa_code', ip?: string): Promise<void> {
+    const r = await this.db.tx({ userId }, (c) =>
+      c.query<{ failed_login_count: number; just_locked: boolean }>(
+        `WITH cur AS (
+           SELECT id,
+                  CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_login_count + 1 END AS n
+             FROM users
+            WHERE id = $1 AND (locked_until IS NULL OR locked_until <= now())
+              FOR UPDATE
+         )
+         UPDATE users u
+            SET failed_login_count = cur.n,
+                locked_until = CASE WHEN cur.n >= $2 THEN now() + interval '15 minutes' ELSE NULL END,
                 updated_at = now()
-          WHERE id = $1`,
+           FROM cur
+          WHERE u.id = cur.id
+      RETURNING u.failed_login_count, (u.failed_login_count >= $2) AS just_locked`,
         [userId, MAX_FAILED_LOGINS],
       ),
     );
+    const row = r.rows[0];
+    if (!row) return; // already locked (a parallel request got there first): nothing to count or audit
+
+    try {
+      const tenants = (
+        await this.db.tx({ userId }, (c) =>
+          c.query<{ tenant_id: string }>(
+            `SELECT m.tenant_id FROM memberships m JOIN tenants t ON t.id = m.tenant_id
+              WHERE m.user_id = $1 AND m.status = 'active' AND t.status = 'active'`,
+            [userId],
+          ),
+        )
+      ).rows;
+      for (const { tenant_id } of tenants) {
+        await this.db.tx({ tenantId: tenant_id, userId }, async (c) => {
+          await this.audit.record(c, {
+            tenantId: tenant_id, actorUserId: userId, action: 'auth.login_failed', ip,
+            metadata: { reason, consecutive_failures: row.failed_login_count },
+          });
+          if (row.just_locked) {
+            await this.audit.record(c, {
+              tenantId: tenant_id, actorUserId: userId, action: 'auth.account_locked', ip,
+              metadata: { minutes: 15 },
+            });
+          }
+        });
+      }
+    } catch (e) {
+      this.log.error(`could not record login failure in the audit log: ${(e as Error).message}`);
+    }
   }
 
   private getDummyHash(): Promise<string> {
