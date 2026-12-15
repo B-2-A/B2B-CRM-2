@@ -1,0 +1,36 @@
+name: field_crm
+description: "Field Sales CRM mobile app"
+publish_to: 'none'
+
+version: 0.1.0+1
+
+environment:
+  sdk: 3.14.3
+
+# All direct dependencies are exact-pinned (no ^). Transitive versions are
+# fixed by pubspec.lock, which is committed. See docs/adr/0005 (written at M7).
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  material_ui: 1.13.0
+  flutter_riverpod: 3.5.0
+  go_router: 18.2.0
+  dio: 5.11.1
+  flutter_secure_storage: 11.2.0
+  shared_preferences: 2.5.6
+  intl: 0.20.3
+  # Local read cache (and, in M5, the outbox). Chosen over drift: no code
+  # generation step (build_runner is memory-heavy on the 7.7 GB dev machine).
+  sqflite: 2.4.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+  sqflite_common_ffi: 2.4.8
+
+flutter:
+  uses-material-design: true
+  generate: true

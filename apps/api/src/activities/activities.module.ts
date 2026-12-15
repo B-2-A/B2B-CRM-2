@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Get, HttpCode, Injectable, Module, NotFoundException,
-  Param, ParseUUIDPipe, Patch, Post, Query,
+  Headers, Param, ParseUUIDPipe, Patch, Post, Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
@@ -10,6 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthContext } from '../auth/auth.types';
 import { Auth, ClientIp, RequirePermissions } from '../auth/decorators';
 import { assertCustomerVisible, readsAllCustomers, txCtx } from '../common/access';
+import { IdempotencyService } from '../common/idempotency';
 import { clampLimit, decodeCursor, keysetClause, toPage, tsText } from '../common/pagination';
 import { UpdateBuilder } from '../common/sql';
 import { DbService } from '../db/db.service';
@@ -50,7 +51,7 @@ const SELECT = `ac.id, ac.customer_id, ac.contact_id, ac.type, ac.occurred_at, a
 
 @Injectable()
 export class ActivitiesService {
-  constructor(private readonly db: DbService, private readonly audit: AuditService) {}
+  constructor(private readonly db: DbService, private readonly audit: AuditService, private readonly idem: IdempotencyService) {}
 
   /** An activity is visible exactly when its customer is visible. */
   private async fetch(c: PoolClient, a: AuthContext, id: string) {
@@ -67,8 +68,9 @@ export class ActivitiesService {
     if (!r.rows[0]) throw new BadRequestException('Contact does not belong to this customer');
   }
 
-  create(a: AuthContext, customerId: string, dto: CreateActivityDto, ip?: string) {
-    return this.db.tx(txCtx(a), async (c) => {
+  create(a: AuthContext, customerId: string, dto: CreateActivityDto, idemKey: string | undefined, ip?: string) {
+    return this.db.tx(txCtx(a), (c) =>
+      this.idem.run(c, a, idemKey, `POST /customers/${customerId}/activities`, { dto }, async () => {
       await assertCustomerVisible(c, a, customerId, { activeOnly: true });
       if (dto.contact_id) await this.assertContactBelongs(c, dto.contact_id, customerId);
       const r = await c.query(
@@ -82,7 +84,8 @@ export class ActivitiesService {
         metadata: { type: dto.type },
       });
       return (await this.fetch(c, a, id))!;
-    });
+      }),
+    );
   }
 
   list(a: AuthContext, q: ListActivitiesQuery, customerId?: string) {
@@ -163,8 +166,8 @@ export class ActivitiesController {
   constructor(private readonly svc: ActivitiesService) {}
 
   @RequirePermissions('activities.write') @Post('customers/:customerId/activities')
-  create(@Auth() a: AuthContext, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() dto: CreateActivityDto, @ClientIp() ip?: string) {
-    return this.svc.create(a, customerId, dto, ip);
+  create(@Auth() a: AuthContext, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() dto: CreateActivityDto, @Headers('idempotency-key') idem?: string, @ClientIp() ip?: string) {
+    return this.svc.create(a, customerId, dto, idem, ip);
   }
 
   @RequirePermissions('activities.read') @Get('customers/:customerId/activities')

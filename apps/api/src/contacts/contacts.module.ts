@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Get, HttpCode, Injectable, Module, NotFoundException,
-  Param, ParseUUIDPipe, Patch, Post,
+  Headers, Param, ParseUUIDPipe, Patch, Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
@@ -10,6 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthContext } from '../auth/auth.types';
 import { Auth, ClientIp, RequirePermissions } from '../auth/decorators';
 import { assertCustomerVisible, readsAllCustomers, txCtx } from '../common/access';
+import { IdempotencyService } from '../common/idempotency';
 import { UpdateBuilder } from '../common/sql';
 import { DbService } from '../db/db.service';
 
@@ -42,7 +43,7 @@ const FIELDS = ['job_title', 'phone', 'email', 'is_primary', 'notes'] as const;
 
 @Injectable()
 export class ContactsService {
-  constructor(private readonly db: DbService, private readonly audit: AuditService) {}
+  constructor(private readonly db: DbService, private readonly audit: AuditService, private readonly idem: IdempotencyService) {}
 
   /** A contact is visible exactly when its customer is visible. */
   private async fetch(c: PoolClient, a: AuthContext, id: string) {
@@ -54,8 +55,9 @@ export class ContactsService {
     return r.rows[0] as Record<string, unknown> | undefined;
   }
 
-  create(a: AuthContext, customerId: string, dto: CreateContactDto, ip?: string) {
-    return this.db.tx(txCtx(a), async (c) => {
+  create(a: AuthContext, customerId: string, dto: CreateContactDto, idemKey: string | undefined, ip?: string) {
+    return this.db.tx(txCtx(a), (c) =>
+      this.idem.run(c, a, idemKey, `POST /customers/${customerId}/contacts`, { dto }, async () => {
       await assertCustomerVisible(c, a, customerId, { activeOnly: true });
       if (dto.is_primary) {
         await c.query('UPDATE contacts SET is_primary = false, updated_at = now(), version = version + 1 WHERE customer_id = $1 AND is_primary AND archived_at IS NULL', [customerId]);
@@ -68,7 +70,8 @@ export class ContactsService {
       const id = r.rows[0].id as string;
       await this.audit.record(c, { tenantId: a.tenantId, actorUserId: a.userId, action: 'contact.created', entityType: 'contact', entityId: id, ip });
       return (await this.fetch(c, a, id))!;
-    });
+      }),
+    );
   }
 
   listForCustomer(a: AuthContext, customerId: string) {
@@ -141,8 +144,8 @@ export class ContactsController {
   constructor(private readonly svc: ContactsService) {}
 
   @RequirePermissions('contacts.write') @Post('customers/:customerId/contacts')
-  create(@Auth() a: AuthContext, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() dto: CreateContactDto, @ClientIp() ip?: string) {
-    return this.svc.create(a, customerId, dto, ip);
+  create(@Auth() a: AuthContext, @Param('customerId', ParseUUIDPipe) customerId: string, @Body() dto: CreateContactDto, @Headers('idempotency-key') idem?: string, @ClientIp() ip?: string) {
+    return this.svc.create(a, customerId, dto, idem, ip);
   }
 
   @RequirePermissions('contacts.read') @Get('customers/:customerId/contacts')

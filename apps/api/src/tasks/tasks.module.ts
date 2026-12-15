@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, Injectable, Module,
-  NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query,
+  Headers, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
@@ -10,6 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthContext } from '../auth/auth.types';
 import { Auth, ClientIp, RequirePermissions } from '../auth/decorators';
 import { assertCustomerVisible, has, txCtx } from '../common/access';
+import { IdempotencyService } from '../common/idempotency';
 import { clampLimit, decodeCursor, keysetClause, toPage, tsText } from '../common/pagination';
 import { UpdateBuilder } from '../common/sql';
 import { DbService } from '../db/db.service';
@@ -59,7 +60,7 @@ const SELECT = `t.id, t.customer_id, t.contact_id, t.assigned_membership_id, t.t
 
 @Injectable()
 export class TasksService {
-  constructor(private readonly db: DbService, private readonly audit: AuditService) {}
+  constructor(private readonly db: DbService, private readonly audit: AuditService, private readonly idem: IdempotencyService) {}
 
   /** tasks.read_all sees every task; others see tasks assigned to them or created by them. */
   private visible(a: AuthContext) {
@@ -80,8 +81,9 @@ export class TasksService {
     if (!m.rows[0]) throw new BadRequestException('Assignee not found or not active');
   }
 
-  create(a: AuthContext, dto: CreateTaskDto, ip?: string) {
-    return this.db.tx(txCtx(a), async (c) => {
+  create(a: AuthContext, dto: CreateTaskDto, idemKey: string | undefined, ip?: string) {
+    return this.db.tx(txCtx(a), (c) =>
+      this.idem.run(c, a, idemKey, 'POST /tasks', { dto }, async () => {
       const assignee = dto.assigned_membership_id ?? a.membershipId;
       await this.assertAssignable(c, a, assignee);
       if (dto.customer_id) await assertCustomerVisible(c, a, dto.customer_id, { activeOnly: true });
@@ -98,7 +100,8 @@ export class TasksService {
       const id = r.rows[0].id as string;
       await this.audit.record(c, { tenantId: a.tenantId, actorUserId: a.userId, action: 'task.created', entityType: 'task', entityId: id, ip });
       return (await this.fetch(c, a, id))!;
-    });
+      }),
+    );
   }
 
   list(a: AuthContext, q: ListTasksQuery) {
@@ -180,8 +183,8 @@ export class TasksController {
   constructor(private readonly svc: TasksService) {}
 
   @RequirePermissions('tasks.write') @Post()
-  create(@Auth() a: AuthContext, @Body() dto: CreateTaskDto, @ClientIp() ip?: string) {
-    return this.svc.create(a, dto, ip);
+  create(@Auth() a: AuthContext, @Body() dto: CreateTaskDto, @Headers('idempotency-key') idem?: string, @ClientIp() ip?: string) {
+    return this.svc.create(a, dto, idem, ip);
   }
 
   @RequirePermissions('tasks.read') @Get()

@@ -2,16 +2,17 @@
 
 Multi-tenant SaaS CRM with AI-assisted discovery of new prospects for field sales teams.
 
-**Status: Phase 1 (foundation) approved and pushed; Phase 2 (CRM core) code complete and awaiting owner review, not yet committed.** The full local API suite (6 suites, 103 tests) passed on 2026-12-12; CI has not yet run on the Phase 2 code. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status.
+**Status: Phases 1 and 2 are approved, pushed and CI-green. Phase 3 (Flutter field-sales app, Android) is code complete through milestone M7 and awaiting owner review; it is not yet committed.** API suite: 6 suites, 109 tests; mobile suite: 256 tests; both passed locally on 2026-12-15. Nothing here is production-ready. See [docs/status-register.md](docs/status-register.md) for the honest per-feature status and [docs/mobile-test-report.md](docs/mobile-test-report.md) for the mobile test report.
 
 ## What exists today
 
 - `apps/api`: NestJS 11 API with authentication (Argon2id, JWT, refresh rotation, lockout, TOTP MFA), role-based access control, member management, an audit log, and the CRM core: customers (full fields, tags, location, duplicate detection, optimistic locking), contacts, activities, follow-up tasks, search, and CSV/XLSX import and export (see [ADR 0004](docs/adr/0004-crm-core-import-export-security.md)).
+- `apps/mobile`: Flutter field-sales app for Android (English and Arabic, RTL): sign in with MFA, customers list and search with an offline read cache, customer detail, contacts, activity logging, tasks, and an offline queue for new contacts, activities and tasks. See [ADR 0005](docs/adr/0005-mobile-app-and-offline-model.md).
 - `db/`: plain SQL migrations and a small migration runner. Tenant isolation is enforced in PostgreSQL with row-level security.
 - `docs/adr/`: architecture decisions. `docs/status-register.md`: feature status.
 - `.github/workflows/ci.yml`: CI (typecheck, migrate, test).
 
-Not started: mobile app, web admin, discovery engine, planner, AI assistant, billing.
+Not started: iOS app, web admin, discovery engine, planner, AI assistant, billing.
 
 ## Requirements
 
@@ -54,6 +55,18 @@ pnpm --filter "@crm/api" test
 pnpm --filter "@crm/api" start:dev
 ```
 
+## Mobile app (Android)
+
+Requires Flutter 3.50.3, the Android SDK and an emulator or phone. The API must be running (`pnpm --filter "@crm/api" start:dev`, port 3001).
+```powershell
+cd apps/mobile
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
+Debug builds reach the host machine's API from the Android emulator at `http://10.0.2.2:3001`; release builds require an https URL passed with `--dart-define=API_BASE_URL=https://...` and refuse to start otherwise. The release APK is currently signed with the debug key (a real keystore is a go-live task, never to be committed). `test_live/` holds an opt-in test against a running API with short-lived tokens; see the header of the file.
+
 ## Import and export
 
 - Template: `GET /v1/customers/import/template?format=csv|xlsx`.
@@ -71,9 +84,10 @@ pnpm --filter "@crm/api" start:dev
 
 ```
 apps/api/        NestJS API and tests (apps/api/test)
+apps/mobile/     Flutter app (lib/, test/, test_live/)
 db/              SQL migrations and runner
 docs/adr/        Architecture decision records
-docs/            Status register
+docs/            Status register, mobile test report
 .github/         CI workflow
 ```
 

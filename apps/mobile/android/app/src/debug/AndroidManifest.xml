@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: allow cleartext HTTP to the emulator host so the app
+         can reach the dev API. Release builds do not include this file. -->
+    <application android:networkSecurityConfig="@xml/network_security_config"/>
+</manifest>

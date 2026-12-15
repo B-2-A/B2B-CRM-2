@@ -22,7 +22,7 @@ Tenant isolation is the highest-priority requirement. A bug in application code 
 
 ## Verification
 
-`apps/api/test/rls.spec.ts` queries the database directly as `crm_app` and checks isolation, the composite foreign keys, audit immutability, and that every table with a `tenant_id` column has RLS enabled, forced and at least one policy. `isolation.spec.ts` checks the same through the HTTP API. The owner reported a local run with all tests passing (see `docs/status-register.md`); CI has not yet run them.
+`apps/api/test/rls.spec.ts` queries the database directly as `crm_app` and checks isolation, the composite foreign keys, audit immutability, and that every table with a `tenant_id` column has RLS enabled, forced and at least one policy. `isolation.spec.ts` checks the same through the HTTP API. The suites passed locally and in GitHub Actions (owner-confirmed for Phase 1 and Phase 2); see `docs/status-register.md`.
 
 ## Consequences
 

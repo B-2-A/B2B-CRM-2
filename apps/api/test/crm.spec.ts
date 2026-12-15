@@ -290,6 +290,96 @@ describe('CRM core: customers, contacts, activities, tasks', () => {
     });
   });
 
+  describe('idempotent creates and concurrency (offline replay safety)', () => {
+    const withKey = (path: string, token: string, key: string, body: object) =>
+      http(app).post(path).set(bearer(token)).set('Idempotency-Key', key).send(body);
+
+    it('replays contact, activity and task creates without duplicating', async () => {
+      const c = await newCustomer(rep1.accessToken);
+      const when = '2026-01-05T08:30:00.000Z';
+      const cases: Array<[string, string, object, object]> = [
+        [`/v1/customers/${c.id}/contacts`, `ct-${uniq('k')}`, { full_name: 'Replay Contact' }, { full_name: 'Changed Contact' }],
+        [`/v1/customers/${c.id}/activities`, `ac-${uniq('k')}`, { type: 'visit', summary: 'Replay visit', occurred_at: when }, { type: 'visit', summary: 'Changed visit', occurred_at: when }],
+        ['/v1/tasks', `tk-${uniq('k')}`, { title: 'Replay task', customer_id: c.id }, { title: 'Changed task', customer_id: c.id }],
+      ];
+      for (const [path, key, body, changed] of cases) {
+        const one = await withKey(path, rep1.accessToken, key, body);
+        const two = await withKey(path, rep1.accessToken, key, body);
+        expect([path, one.status, two.status]).toEqual([path, 201, 201]);
+        expect(two.body.id).toBe(one.body.id);
+        // Same key, different body: refused, nothing created.
+        expect((await withKey(path, rep1.accessToken, key, changed)).status).toBe(422);
+      }
+      expect((await get(`/v1/customers/${c.id}/contacts`, rep1.accessToken)).body.items).toHaveLength(1);
+      const acts = (await get(`/v1/customers/${c.id}/activities`, rep1.accessToken)).body.items;
+      expect(acts).toHaveLength(1);
+      expect(new Date(acts[0].occurred_at).toISOString()).toBe(when); // client time is kept
+      expect((await get(`/v1/tasks?customer_id=${c.id}`, rep1.accessToken)).body.items).toHaveLength(1);
+    });
+
+    it('the same key for another customer is a different request, and keys are per company', async () => {
+      const c1 = await newCustomer(rep1.accessToken);
+      const c2 = await newCustomer(rep1.accessToken);
+      const key = `shared-${uniq('k')}`;
+      const body = { type: 'note', summary: 'same body' };
+      const a = await withKey(`/v1/customers/${c1.id}/activities`, rep1.accessToken, key, body);
+      const b = await withKey(`/v1/customers/${c2.id}/activities`, rep1.accessToken, key, body);
+      expect([a.status, b.status]).toEqual([201, 201]);
+      expect(b.body.id).not.toBe(a.body.id);
+      const bc = await newCustomer(B.accessToken);
+      expect((await withKey(`/v1/customers/${bc.id}/activities`, B.accessToken, key, body)).status).toBe(201);
+    });
+
+    it('a failed create is not remembered, and an invisible customer is still 404', async () => {
+      const mine = await newCustomer(rep1.accessToken);
+      const theirs = await newCustomer(rep2.accessToken);
+      const key = `fail-${uniq('k')}`;
+      expect((await withKey(`/v1/customers/${theirs.id}/activities`, rep1.accessToken, key, { type: 'note', summary: 'x' })).status).toBe(404);
+      const ok = await withKey(`/v1/customers/${mine.id}/activities`, rep1.accessToken, key, { type: 'note', summary: 'x' });
+      expect(ok.status).toBe(201);
+    });
+
+    it('parallel requests with one key create exactly one record', async () => {
+      const c = await newCustomer(rep1.accessToken);
+      const key = `par-${uniq('k')}`;
+      const rs = await Promise.all(
+        Array.from({ length: 6 }, () => withKey(`/v1/customers/${c.id}/contacts`, rep1.accessToken, key, { full_name: 'Parallel' })),
+      );
+      expect(rs.map((r) => r.status)).toEqual(Array(6).fill(201));
+      expect(new Set(rs.map((r) => r.body.id)).size).toBe(1);
+      expect((await get(`/v1/customers/${c.id}/contacts`, rep1.accessToken)).body.items).toHaveLength(1);
+    });
+
+    it('parallel PATCHes with the same version: exactly one wins, the rest get 409 with the current copy', async () => {
+      const c = await newCustomer(rep1.accessToken);
+      const act = await post(`/v1/customers/${c.id}/activities`, rep1.accessToken, { type: 'note', summary: 'v1' });
+      const task = await post('/v1/tasks', rep1.accessToken, { title: 'v1' });
+      const rs = await Promise.all([
+        ...[1, 2, 3, 4].map((i) => patch(`/v1/activities/${act.body.id}`, rep1.accessToken, { version: 1, summary: `edit ${i}` })),
+        ...[1, 2, 3, 4].map((i) => patch(`/v1/tasks/${task.body.id}`, rep1.accessToken, { version: 1, title: `edit ${i}` })),
+      ]);
+      const acts = rs.slice(0, 4), tasks = rs.slice(4);
+      for (const group of [acts, tasks]) {
+        expect(group.filter((r) => r.status === 200)).toHaveLength(1);
+        const losers = group.filter((r) => r.status === 409);
+        expect(losers).toHaveLength(3);
+        for (const l of losers) { expect(l.body.message).toBe('version_conflict'); expect(l.body.current.version).toBe(2); }
+      }
+    });
+
+    it('stale PATCH of an activity and of a task returns 409 with the current copy', async () => {
+      const c = await newCustomer(rep1.accessToken);
+      const act = await post(`/v1/customers/${c.id}/activities`, rep1.accessToken, { type: 'note', summary: 'v1' });
+      await patch(`/v1/activities/${act.body.id}`, rep1.accessToken, { version: 1, summary: 'v2' });
+      const sa = await patch(`/v1/activities/${act.body.id}`, rep1.accessToken, { version: 1, summary: 'stale' });
+      expect([sa.status, sa.body.current.summary]).toEqual([409, 'v2']);
+      const task = await post('/v1/tasks', rep1.accessToken, { title: 'v1' });
+      await patch(`/v1/tasks/${task.body.id}`, rep1.accessToken, { version: 1, title: 'v2' });
+      const st = await patch(`/v1/tasks/${task.body.id}`, rep1.accessToken, { version: 1, title: 'stale' });
+      expect([st.status, st.body.current.title]).toEqual([409, 'v2']);
+    });
+  });
+
   describe('Company B cannot touch Company A child records', () => {
     it('contacts, activities and tasks of A are invisible and unreferenceable from B', async () => {
       const c = await newCustomer(manager.accessToken);
